@@ -59,6 +59,8 @@ object RemoteController {
     )
 
     private var outputStream: FileOutputStream? = null
+
+    @Volatile
     var isHardwareAvailable: Boolean = false
         private set
 
@@ -66,6 +68,7 @@ object RemoteController {
         initDevice()
     }
 
+    @Synchronized
     fun initDevice(): Boolean {
         try {
             val file = File(DEFAULT_EVENT_PATH)

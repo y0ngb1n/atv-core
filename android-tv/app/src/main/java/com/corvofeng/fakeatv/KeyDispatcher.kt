@@ -1,6 +1,8 @@
 package com.corvofeng.fakeatv
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 
 enum class InjectionMode(val key: String, val displayName: String) {
@@ -18,6 +20,17 @@ enum class InjectionMode(val key: String, val displayName: String) {
 
 object KeyDispatcher {
     private const val TAG = "KeyDispatcher"
+    private const val HARDWARE_RETRY_INTERVAL_MS = 2_000L
+    private const val MAX_HARDWARE_RETRIES = 15
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var retriesLeft = 0
+    private val retryHardware = object : Runnable {
+        override fun run() {
+            if (RemoteController.isHardwareAvailable || RemoteController.initDevice()) return
+            if (--retriesLeft > 0) handler.postDelayed(this, HARDWARE_RETRY_INTERVAL_MS)
+        }
+    }
 
     @Volatile
     var currentMode: InjectionMode = InjectionMode.AUTO
@@ -35,16 +48,25 @@ object KeyDispatcher {
         menuBindingButton = DeviceInfo.getMenuButtonBinding(context)
         Log.i(TAG, "KeyDispatcher initialized: mode=$currentMode, menuBinding=$menuBindingButton")
 
-        // Pre-warm local ADB connection in background if mode is AUTO or ADB
-        if (currentMode == InjectionMode.AUTO || currentMode == InjectionMode.ADB) {
-            LocalAdbDriver.init(context)
-        }
+        prepareDrivers(context, currentMode)
     }
 
     fun setMode(context: Context, mode: InjectionMode) {
         currentMode = mode
         DeviceInfo.setInjectionMode(context, mode.key)
         Log.i(TAG, "InjectionMode updated to: $mode")
+        prepareDrivers(context, mode)
+    }
+
+    private fun prepareDrivers(context: Context, mode: InjectionMode) {
+        // Retry hardware initialization if mode is AUTO or EVENT
+        handler.removeCallbacks(retryHardware)
+        if ((mode == InjectionMode.AUTO || mode == InjectionMode.EVENT) && !RemoteController.isHardwareAvailable) {
+            retriesLeft = MAX_HARDWARE_RETRIES
+            handler.postDelayed(retryHardware, HARDWARE_RETRY_INTERVAL_MS)
+        }
+
+        // Pre-warm local ADB connection in background if mode is AUTO or ADB
         if (mode == InjectionMode.AUTO || mode == InjectionMode.ADB) {
             LocalAdbDriver.init(context)
         }
@@ -61,7 +83,7 @@ object KeyDispatcher {
         when (currentMode) {
             InjectionMode.AUTO -> {
                 // Tier 1: Hardware Event (/dev/input)
-                if (RemoteController.isHardwareAvailable && RemoteController.sendKey(lowerName, isMappedToMenu)) {
+                if (RemoteController.sendKey(lowerName, isMappedToMenu)) {
                     executedEngine = "硬件事件驱动 (/dev/input)"
                 }
                 // Tier 2: Local ADB (127.0.0.1:5555)
